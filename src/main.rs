@@ -1,9 +1,11 @@
 mod fulltext;
 mod fuzzy;
 mod index;
+mod markdown;
 mod model;
 mod parse;
 mod scope;
+mod transcript;
 
 use clap::Parser;
 use std::io::Write;
