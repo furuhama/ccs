@@ -1,12 +1,12 @@
 # ccs design
 
-`ccs` is a single-binary terminal UI to browse, search and resume Claude Code sessions across all projects. It replaces the original shell prototype (`fzf` + `jq` + `rg`, still in the repository root as `ccs`).
+`ccs` is a single-binary terminal UI to browse, search and resume Claude Code sessions across all projects.
 
 ## 1. Goals
 
 1. List sessions from every project in one place and resume any of them.
 2. **Render the conversation preview as Markdown** (headings, lists, tables, syntax-highlighted code).
-3. **Full-text search over the conversation only.** The prototype's `rg` also matched tool output, which was mostly noise.
+3. **Full-text search over the conversation only.** Tool output is excluded because it is mostly noise.
 4. Stay fast as the number of sessions grows.
 5. Group sessions by project.
 
@@ -232,6 +232,6 @@ Not covered by automated tests: how the UI looks in a real terminal, and the fin
 ## 7. Known limitations and ideas
 
 - No toggle for showing tool calls in the preview (it would need a key that does not collide with typing).
-- No pager export of a whole transcript (the shell prototype has `ctrl-o`).
+- No pager export of a whole transcript.
 - Search is synchronous and unindexed (see 4.3).
 - Only Claude Code's own sessions are supported; sub-agent transcripts are not shown.

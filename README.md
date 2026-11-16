@@ -77,14 +77,3 @@ cargo test --release perf_ -- --ignored --nocapture   # timings against your rea
 ```
 
 See [docs/design.md](docs/design.md) for the design.
-
-## Shell prototype
-
-`ccs` (the executable script at the repository root) is the original `fzf` + `jq` + `ripgrep` prototype that the Rust version replaces. It is kept for comparison.
-
-```sh
-ln -s "$PWD/ccs" ~/.local/bin/ccs-sh   # needs fzf, jq and rg
-ccs-sh [query]                         # list, or full-text search then list
-```
-
-`Enter` resumes, `ctrl-o` opens the transcript in `less`, `ctrl-/` toggles the preview. `CCS_SHOW_TOOLS=1` also shows tool calls in the preview. Unlike the Rust version, its full-text search also matches tool output.
