@@ -1,7 +1,9 @@
+mod fulltext;
 mod fuzzy;
 mod index;
 mod model;
 mod parse;
+mod scope;
 
 use clap::Parser;
 use std::io::Write;
@@ -11,8 +13,20 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    /// Fuzzy query
+    /// Query
     query: Option<String>,
+
+    /// Search the conversation text (all words must match) instead of fuzzy matching
+    #[arg(short = 'f', long)]
+    full_text: bool,
+
+    /// Only sessions whose project (directory) name contains this text
+    #[arg(short = 'p', long, value_name = "NAME")]
+    project: Option<String>,
+
+    /// Only sessions started in the current directory or below it
+    #[arg(long)]
+    here: bool,
 
     /// Discard the index cache and rebuild it
     #[arg(long)]
@@ -40,9 +54,16 @@ fn main() {
     {
         let _ = std::fs::remove_file(c);
     }
+    let scope = scope::Scope::new(cli.project.clone(), cli.here);
+    let query = cli.query.clone().unwrap_or_default();
+
     let (sessions, _) = index::refresh(&dir, cache.as_deref());
-    let query = cli.query.unwrap_or_default();
-    let hits = fuzzy::Fuzzy::new(&sessions).filter(&query);
+    let sessions: Vec<_> = sessions.into_iter().filter(|s| scope.matches(s)).collect();
+    let hits = if cli.full_text {
+        fulltext::filter(&sessions, &fulltext::terms(&query))
+    } else {
+        fuzzy::Fuzzy::new(&sessions).filter(&query)
+    };
     let mut out = std::io::stdout().lock();
     for i in hits {
         let s = &sessions[i];
