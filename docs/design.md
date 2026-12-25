@@ -12,7 +12,7 @@
 
 ### Non-goals
 
-- Deleting, editing or renaming sessions.
+- Editing or renaming sessions. (Deleting is supported, see below.)
 - Supporting agents other than Claude Code.
 - Any network access (for example LLM-generated summaries). `ccs` is fully offline.
 - Showing sub-agent transcripts (`<session>/subagents/*.jsonl`).
@@ -21,6 +21,8 @@
 - Distribution other than `cargo install --path .`.
 
 ## 2. Behavior
+
+**Deleting a session** (`ctrl-x`): asks `y/N` in the footer; only `y` proceeds. It removes `<id>.jsonl` and the sibling `<id>/` directory (sub-agent transcripts, tool results) permanently. The directory is removed only if it is a real directory, never through a symlink. The session leaves the list immediately; its path is remembered so that a background index refresh that scanned before the delete cannot bring it back, and the stale cache entry drops out on the next scan.
 
 ### 2.1 Command line
 

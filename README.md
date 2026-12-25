@@ -47,6 +47,7 @@ ccs --reindex         # discard the index cache and rebuild it
 | `PgUp` `PgDn` / `ctrl-u` `ctrl-d` / mouse wheel | Scroll the preview (wheel over the list moves the selection) |
 | `ctrl-f` / `ctrl-r` | Next / previous search hit in the preview |
 | `ctrl-g` | Group by project (`←` fold, `→` unfold) |
+| `ctrl-x` | Delete the selected session (asks `y/N`; removes the log **and** its sub-agent logs / tool results, permanently) |
 | `ctrl-/` | Show/hide the preview |
 | `?` (empty query) / `F1` | Help |
 | `Esc` / `ctrl-c` | Quit |
@@ -67,7 +68,7 @@ ccs --reindex         # discard the index cache and rebuild it
 - Set `CLAUDE_PROJECTS_DIR` to read sessions from somewhere other than `~/.claude/projects`.
 - Claude Code deletes old sessions (30 days by default). To keep more history, set `cleanupPeriodDays` in `~/.claude/settings.json`.
 - The JSONL format is not a public interface. `ccs` ignores unknown fields and skips lines it cannot parse, but a future Claude Code version may still change what is shown.
-- Sub-agent transcripts (`<session>/subagents/`) are not shown.
+- Sub-agent transcripts (`<session>/subagents/`) are not shown, but `ctrl-x` deletes them together with the session (the whole `<session>/` directory next to `<session>.jsonl`). Deletion is permanent; there is no trash.
 
 ## Development
 

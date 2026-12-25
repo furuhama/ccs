@@ -13,6 +13,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Padding, Paragraph};
 use ratatui::{DefaultTerminal, Frame};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -82,6 +83,37 @@ pub struct App {
     preview_rect: Rect,
     quit: bool,
     chosen: Option<usize>,
+    /// Session waiting for the y/N answer to the delete prompt.
+    confirm_delete: Option<DeleteTarget>,
+    /// Session files already deleted, so a background refresh that scanned earlier
+    /// cannot bring them back.
+    deleted: HashSet<PathBuf>,
+    /// One-line message shown in place of the key hints until the next key.
+    notice: Option<String>,
+}
+
+struct DeleteTarget {
+    id: String,
+    path: PathBuf,
+    label: String,
+}
+
+/// Deletes a session: its `<id>.jsonl` and the sibling `<id>/` directory that holds its
+/// sub-agent transcripts and tool results. A missing file or directory is not an error.
+fn delete_session_files(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let dir = path.with_extension("");
+    // Never follow a symlink: only a real directory next to the log is ours to remove.
+    if dir != path
+        && std::fs::symlink_metadata(&dir).map(|m| m.file_type().is_dir()).unwrap_or(false)
+    {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
 }
 
 impl App {
@@ -112,6 +144,9 @@ impl App {
             preview_rect: Rect::default(),
             quit: false,
             chosen: None,
+            confirm_delete: None,
+            deleted: HashSet::new(),
+            notice: None,
         };
         app.filtered = app.compute_filtered();
         app.rebuild_rows();
@@ -184,7 +219,10 @@ impl App {
     /// Swaps in a new session list, keeping the selection (and the open preview when
     /// that session did not change).
     fn replace_sessions(&mut self, new: Vec<SessionMeta>) {
-        let new: Vec<SessionMeta> = new.into_iter().filter(|s| self.scope.matches(s)).collect();
+        let new: Vec<SessionMeta> = new
+            .into_iter()
+            .filter(|s| self.scope.matches(s) && !self.deleted.contains(&s.path))
+            .collect();
         let key = self.current_key();
         if let Some((i, msgs)) = self.messages.take() {
             let old = &self.sessions[i];
@@ -279,6 +317,41 @@ impl App {
         match self.current_row() {
             Some(Row::Session(i)) => Some(*i),
             _ => None,
+        }
+    }
+
+    /// Asks for confirmation to delete the selected session (no-op on a project header).
+    fn ask_delete(&mut self) {
+        let Some(i) = self.selected_session() else { return };
+        let s = &self.sessions[i];
+        self.confirm_delete = Some(DeleteTarget {
+            id: s.id.clone(),
+            path: s.path.clone(),
+            label: format!("{} ({})", s.display_title().replace('\n', " "), s.project),
+        });
+    }
+
+    fn delete_confirmed(&mut self) {
+        let Some(t) = self.confirm_delete.take() else { return };
+        match delete_session_files(&t.path) {
+            Ok(()) => {
+                self.deleted.insert(t.path);
+                let pos = self.list_state.selected().unwrap_or(0);
+                self.sessions.retain(|s| s.id != t.id);
+                self.messages = None;
+                self.rendered = None;
+                self.fuzzy = Fuzzy::new(&self.sessions);
+                self.filtered = self.compute_filtered();
+                self.rebuild_rows();
+                // The cursor stays at the same position, i.e. moves on to the next row.
+                let last = self.rows.len().saturating_sub(1);
+                self.list_state.select(if self.rows.is_empty() { None } else { Some(pos.min(last)) });
+                if self.selected_session().is_none() {
+                    self.select_first_session();
+                }
+                self.notice = Some(format!("Deleted: {}", t.label));
+            }
+            Err(e) => self.notice = Some(format!("Delete failed: {e}")),
         }
     }
 
@@ -425,6 +498,19 @@ impl App {
             self.show_help = false;
             return;
         }
+        self.notice = None;
+        if self.confirm_delete.is_some() {
+            // Only an explicit `y` deletes; any other key cancels. ctrl-c still quits.
+            if code == KeyCode::Char('y') && modifiers.is_empty() {
+                self.delete_confirmed();
+            } else {
+                self.confirm_delete = None;
+                if code == KeyCode::Char('c') && modifiers.contains(KeyModifiers::CONTROL) {
+                    self.quit = true;
+                }
+            }
+            return;
+        }
         let ctrl = modifiers.contains(KeyModifiers::CONTROL);
         let half = (self.preview_height / 2).max(1) as isize;
         match code {
@@ -436,6 +522,7 @@ impl App {
             KeyCode::Char('f') if ctrl => self.jump_hit(true),
             KeyCode::Char('r') if ctrl => self.jump_hit(false),
             KeyCode::Char('g') if ctrl => self.toggle_grouped(),
+            KeyCode::Char('x') if ctrl => self.ask_delete(),
             KeyCode::Char('c') if ctrl => self.quit = true,
             KeyCode::Enter => match self.current_row() {
                 Some(Row::Session(i)) => {
@@ -548,13 +635,20 @@ impl App {
             self.draw_preview(f, area);
         }
 
-        f.render_widget(
-            Paragraph::new(Span::styled(
-                " Enter resume · Tab mode · ctrl-g group · wheel/PgUp/PgDn scroll · ctrl-f/r hits · ? help · Esc quit",
+        let footer = if let Some(t) = &self.confirm_delete {
+            Span::styled(
+                format!(" Delete {} and its sub-agent logs? This cannot be undone. [y/N]", t.label),
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            )
+        } else if let Some(n) = &self.notice {
+            Span::styled(format!(" {n}"), Style::default().fg(Color::Yellow))
+        } else {
+            Span::styled(
+                " Enter resume · Tab mode · ctrl-g group · ctrl-x delete · wheel/PgUp/PgDn scroll · ctrl-f/r hits · ? help · Esc quit",
                 Style::default().fg(Color::DarkGray),
-            )),
-            help_area,
-        );
+            )
+        };
+        f.render_widget(Paragraph::new(footer), help_area);
 
         if self.show_help {
             draw_help(f);
@@ -652,6 +746,7 @@ fn draw_help(f: &mut Frame) {
         ("mouse wheel", "scroll the preview / move in the list"),
         ("ctrl-f ctrl-r", "next / previous search hit in the preview"),
         ("ctrl-g", "group sessions by project"),
+        ("ctrl-x", "delete the selected session and its sub-agent logs (asks y/N)"),
         ("← →", "fold / unfold the project (grouped view)"),
         ("ctrl-/", "show / hide the preview"),
         ("? or F1", "this help (`?` only while the query is empty)"),
@@ -945,6 +1040,88 @@ mod tests {
 
     fn selected_id(app: &App) -> Option<String> {
         app.selected_session().map(|i| app.sessions[i].id.clone())
+    }
+
+    // ---- delete ---------------------------------------------------------------
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("ccs-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn on_disk(dir: &std::path::Path, id: &str, ts: &str, text: &str) -> SessionMeta {
+        let path = dir.join(format!("{id}.jsonl"));
+        let line = format!(
+            r#"{{"type":"user","timestamp":"{ts}","cwd":"/w/p","sessionId":"{id}","message":{{"content":"{text}"}}}}"#
+        );
+        std::fs::write(&path, line).unwrap();
+        std::fs::create_dir_all(dir.join(id).join("subagents")).unwrap();
+        std::fs::write(dir.join(id).join("subagents/agent-1.jsonl"), "{}").unwrap();
+        crate::parse::parse_meta(&path).unwrap()
+    }
+
+    #[test]
+    fn ctrl_x_deletes_session_and_subagent_logs_after_confirmation() {
+        let dir = temp_dir("delete");
+        let sessions = vec![
+            on_disk(&dir, "a", "2026-03-01T00:00:00Z", "first"),
+            on_disk(&dir, "b", "2026-02-01T00:00:00Z", "second"),
+        ];
+        let mut app = App::new(sessions, String::new(), Mode::Fuzzy);
+
+        // Anything but `y` cancels.
+        ctrl(&mut app, 'x');
+        assert!(app.confirm_delete.is_some());
+        press(&mut app, KeyCode::Char('n'));
+        assert!(app.confirm_delete.is_none());
+        assert!(dir.join("a.jsonl").exists() && dir.join("a/subagents").exists());
+        assert_eq!(app.query, "", "the answer key must not leak into the query");
+
+        // `y` deletes the log and the sub-agent directory, and only for that session.
+        ctrl(&mut app, 'x');
+        press(&mut app, KeyCode::Char('y'));
+        assert!(!dir.join("a.jsonl").exists() && !dir.join("a").exists());
+        assert!(dir.join("b.jsonl").exists() && dir.join("b/subagents").exists());
+        assert_eq!(row_labels(&app), vec!["b"]);
+        assert_eq!(selected_id(&app).as_deref(), Some("b"));
+
+        // A background refresh that scanned before the delete must not resurrect it.
+        let stale = vec![
+            on_disk(&dir, "a", "2026-03-01T00:00:00Z", "first"),
+            crate::parse::parse_meta(&dir.join("b.jsonl")).unwrap(),
+        ];
+        std::fs::remove_file(dir.join("a.jsonl")).unwrap();
+        app.replace_sessions(stale);
+        assert_eq!(row_labels(&app), vec!["b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ctrl_x_on_a_project_header_does_nothing() {
+        let mut app = App::new(three(), String::new(), Mode::Fuzzy);
+        ctrl(&mut app, 'g');
+        select_label(&mut app, "[alpha 2]");
+        ctrl(&mut app, 'x');
+        assert!(app.confirm_delete.is_none());
+    }
+
+    #[test]
+    fn delete_reports_failure_and_keeps_the_session() {
+        // The fixture paths do not exist: deleting is a no-op success, so use a path
+        // whose parent is a file to force an error.
+        let dir = temp_dir("delete-fail");
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, "x").unwrap();
+        let mut m = meta("a", "/w/alpha", "2026-03-01T00:00:00Z", "x");
+        m.path = blocker.join("a.jsonl");
+        let mut app = App::new(vec![m], String::new(), Mode::Fuzzy);
+        ctrl(&mut app, 'x');
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.notice.as_deref().unwrap_or("").starts_with("Delete failed"));
+        assert_eq!(row_labels(&app), vec!["a"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
